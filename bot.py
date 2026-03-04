@@ -6,7 +6,7 @@ from telegram.ext import Application, MessageHandler, filters
 
 from database import init_db
 from handlers import route_message
-from scheduler import morning_summary_job
+from scheduler import morning_summary_job, news_alert_job
 
 load_dotenv()
 
@@ -28,12 +28,13 @@ def main():
 
     hour = int(os.environ.get("MORNING_SUMMARY_HOUR", 8))
     minute = int(os.environ.get("MORNING_SUMMARY_MINUTE", 0))
-    app.job_queue.run_daily(
+    app.job_queue.run_daily( # type: ignore
         morning_summary_job,
         time=datetime.time(hour=hour, minute=minute),
     )
+    app.job_queue.run_repeating(news_alert_job, interval=600, first=10)  # type: ignore
 
-    print(f"Bot is running. Morning summary scheduled at {hour:02d}:{minute:02d}.")
+    print(f"Bot is running. Morning summary scheduled at {hour:02d}:{minute:02d}. News alerts every 10 min.")
     app.run_polling()
 
 

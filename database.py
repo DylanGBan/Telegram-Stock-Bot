@@ -11,11 +11,39 @@ def get_connection():
 def init_db():
     with get_connection() as conn:
         conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                chat_id TEXT PRIMARY KEY,
+                tickers TEXT
+            )
+        """)
+        conn.execute("""
             CREATE TABLE IF NOT EXISTS portfolios (
                 id       INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id  INTEGER NOT NULL,
                 ticker   TEXT    NOT NULL,
                 UNIQUE(user_id, ticker)
+            )
+        """)
+
+        # One-time migration from legacy users.tickers → portfolios
+        count = conn.execute("SELECT COUNT(*) FROM portfolios").fetchone()[0]
+        if count == 0:
+            rows = conn.execute("SELECT chat_id, tickers FROM users").fetchall()
+            for chat_id, tickers_str in rows:
+                if not tickers_str:
+                    continue
+                for ticker in tickers_str.split(","):
+                    ticker = ticker.strip().upper()
+                    if ticker:
+                        conn.execute(
+                            "INSERT OR IGNORE INTO portfolios (user_id, ticker) VALUES (?, ?)",
+                            (int(chat_id), ticker),
+                        )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS news_cache (
+                ticker     TEXT PRIMARY KEY,
+                last_link  TEXT,
+                last_title TEXT
             )
         """)
         conn.commit()
@@ -60,6 +88,54 @@ def get_all_users() -> list[int]:
             "SELECT DISTINCT user_id FROM portfolios"
         ).fetchall()
     return [row[0] for row in rows]
+
+
+def get_all_tickers() -> list[str]:
+    """Returns all distinct tickers across all portfolios."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT ticker FROM portfolios ORDER BY ticker"
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def get_users_for_ticker(ticker: str) -> list[int]:
+    """Returns all user_ids who have this ticker in their portfolio."""
+    ticker = ticker.upper()
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT DISTINCT user_id FROM portfolios WHERE ticker = ?",
+            (ticker,),
+        ).fetchall()
+    return [row[0] for row in rows]
+
+
+def get_last_news(ticker: str) -> dict | None:
+    """Returns {last_link, last_title} or None if no row exists yet."""
+    ticker = ticker.upper()
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT last_link, last_title FROM news_cache WHERE ticker = ?",
+            (ticker,),
+        ).fetchone()
+    if row is None:
+        return None
+    return {"last_link": row[0], "last_title": row[1]}
+
+
+def set_last_news(ticker: str, link: str, title: str) -> None:
+    """Upserts the cached headline for a ticker."""
+    ticker = ticker.upper()
+    with get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO news_cache (ticker, last_link, last_title)
+            VALUES (?, ?, ?)
+            ON CONFLICT(ticker) DO UPDATE SET last_link=excluded.last_link, last_title=excluded.last_title
+            """,
+            (ticker, link, title),
+        )
+        conn.commit()
 
 
 if __name__ == "__main__":

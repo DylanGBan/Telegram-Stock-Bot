@@ -1,42 +1,37 @@
-from telegram import Update
+from telegram import Message, Update
 from telegram.ext import ContextTypes
 
 from database import add_ticker, remove_ticker, get_portfolio
 from stock_utils import get_price, get_news, get_analyst_recs
-from ai_utils import summarize_news
 
 HELP_TEXT = (
     "Here's what I can do:\n\n"
     "peek TICKER — Current price of a stock\n"
-    "  e.g. peek AAPL\n\n"
+    "(e.g. peek AAPL)\n\n"
     "add TICKER [TICKER ...] — Add stock(s) to your morning summary\n"
-    "  e.g. add AAPL TSLA MSFT\n\n"
+    "(e.g. add AAPL TSLA MSFT)\n\n"
     "delete TICKER [TICKER ...] — Remove stock(s) from your portfolio\n"
-    "  e.g. delete AAPL\n\n"
-    "recentNews TICKER — Latest news + AI summary for a stock\n"
-    "  e.g. recentNews TSLA\n\n"
+    "(e.g. delete AAPL)\n\n"
+    "recentNews TICKER — Latest news headline for a stock\n"
+    "(e.g. recentNews TSLA)\n\n"
     "portfolio — Show all stocks in your morning summary\n\n"
     "insight TICKER — Analyst buy/sell/hold recommendations\n"
-    "  e.g. insight GOOGL\n\n"
-    "help — Show this message"
+    "(e.g. insight GOOGL)\n\n"
 )
 
 
-async def handle_peek(update: Update, args: list[str]):
+async def handle_peek(message: Message, args: list[str]):
     if not args:
-        await update.message.reply_text("Usage: peek TICKER  (e.g. peek AAPL)")
+        await message.reply_text("Usage: peek TICKER  (e.g. peek AAPL)")
         return
     result = get_price(args[0])
-    await update.message.reply_text(result)
+    await message.reply_text(result)
 
 
-async def handle_add(update: Update, args: list[str]):
-    if update.effective_user is None:
-        return
+async def handle_add(message: Message, user_id: int, args: list[str]):
     if not args:
-        await update.message.reply_text("Usage: add TICKER [TICKER ...]  (e.g. add AAPL TSLA)")
+        await message.reply_text("Usage: add TICKER [TICKER ...]  (e.g. add AAPL TSLA)")
         return
-    user_id = update.effective_user.id
     added, already = [], []
     for ticker in args:
         if add_ticker(user_id, ticker):
@@ -49,16 +44,13 @@ async def handle_add(update: Update, args: list[str]):
         lines.append(f"Added to your portfolio: {', '.join(added)}")
     if already:
         lines.append(f"Already in your portfolio: {', '.join(already)}")
-    await update.message.reply_text("\n".join(lines))
+    await message.reply_text("\n".join(lines))
 
 
-async def handle_delete(update: Update, args: list[str]):
-    if update.effective_user is None:
-        return
+async def handle_delete(message: Message, user_id: int, args: list[str]):
     if not args:
-        await update.message.reply_text("Usage: delete TICKER [TICKER ...]  (e.g. delete AAPL)")
+        await message.reply_text("Usage: delete TICKER [TICKER ...]  (e.g. delete AAPL)")
         return
-    user_id = update.effective_user.id
     removed, not_found = [], []
     for ticker in args:
         if remove_ticker(user_id, ticker):
@@ -71,56 +63,61 @@ async def handle_delete(update: Update, args: list[str]):
         lines.append(f"Removed from your portfolio: {', '.join(removed)}")
     if not_found:
         lines.append(f"Not found in your portfolio: {', '.join(not_found)}")
-    await update.message.reply_text("\n".join(lines))
+    await message.reply_text("\n".join(lines))
 
 
-async def handle_recent_news(update: Update, args: list[str]):
+async def handle_recent_news(message: Message, args: list[str]):
     if not args:
-        await update.message.reply_text("Usage: recentNews TICKER  (e.g. recentNews TSLA)")
+        await message.reply_text("Usage: recentNews TICKER  (e.g. recentNews TSLA)")
         return
-    ticker = args[0]
-    await update.message.reply_text(f"Fetching news for {ticker.upper()}...")
-    articles = get_news(ticker, n=3)
+
+    ticker = args[0].upper()
+    await message.reply_text(f"Fetching news for {ticker}...")
+
+    articles = get_news(ticker, n=1)
     if not articles:
-        await update.message.reply_text(f"No recent news found for {ticker.upper()}.")
+        await message.reply_text(f"No recent news found for {ticker}.")
         return
-    summary = summarize_news(ticker, articles)
-    links = "\n".join(f"• {a['title']}\n  {a['link']}" for a in articles if a.get("link"))
-    response = f"{summary}\n\n--- Headlines ---\n{links}"
-    await update.message.reply_text(response)
+
+    article = articles[0]
+    title = article.get("title", "No title")
+    link = article.get("link", "")
+    is_premium = article.get("is_premium", False)
+
+    if is_premium:
+        reply = f"[Premium article] {title}\n{link}" if link else f"[Premium article] {title}"
+    else:
+        reply = f"{title}\n{link}" if link else title
+    await message.reply_text(reply)
 
 
-async def handle_portfolio(update: Update):
-    if update.effective_user is None:
-        return
-    user_id = update.effective_user.id
+async def handle_portfolio(message: Message, user_id: int):
     tickers = get_portfolio(user_id)
     if not tickers:
-        await update.message.reply_text(
-            "Your portfolio is empty. Use add TICKER to add stocks."
-        )
+        await message.reply_text("Your portfolio is empty. Use add TICKER to add stocks.")
     else:
-        await update.message.reply_text(
+        await message.reply_text(
             "Your morning summary portfolio:\n" + "\n".join(f"• {t}" for t in tickers)
         )
 
 
-async def handle_insight(update: Update, args: list[str]):
+async def handle_insight(message: Message, args: list[str]):
     if not args:
-        await update.message.reply_text("Usage: insight TICKER  (e.g. insight GOOGL)")
+        await message.reply_text("Usage: insight TICKER  (e.g. insight GOOGL)")
         return
     result = get_analyst_recs(args[0])
-    await update.message.reply_text(result)
+    await message.reply_text(result)
 
 
-async def handle_help(update: Update):
-    await update.message.reply_text(HELP_TEXT)
+async def handle_help(message: Message):
+    await message.reply_text(HELP_TEXT)
 
 
-async def route_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def route_message(update: Update, _context: ContextTypes.DEFAULT_TYPE):
     if update.message is None:
         return
-    text = (update.message.text or "").strip()
+    message = update.message
+    text = (message.text or "").strip()
     if not text:
         return
 
@@ -129,20 +126,24 @@ async def route_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
     args = parts[1:]
 
     if command == "peek":
-        await handle_peek(update, args)
+        await handle_peek(message, args)
     elif command == "add":
-        await handle_add(update, args)
+        if update.effective_user is None:
+            return
+        await handle_add(message, update.effective_user.id, args)
     elif command == "delete":
-        await handle_delete(update, args)
-    elif command in ("recentnews", "recentNews"):
-        await handle_recent_news(update, args)
+        if update.effective_user is None:
+            return
+        await handle_delete(message, update.effective_user.id, args)
+    elif command in ("recentnews", "recentnews"):
+        await handle_recent_news(message, args)
     elif command == "portfolio":
-        await handle_portfolio(update)
+        if update.effective_user is None:
+            return
+        await handle_portfolio(message, update.effective_user.id)
     elif command == "insight":
-        await handle_insight(update, args)
+        await handle_insight(message, args)
     elif command == "help":
-        await handle_help(update)
+        await handle_help(message)
     else:
-        await update.message.reply_text(
-            "Unknown command. Type help to see what I can do."
-        )
+        await message.reply_text("Unknown command. Type help to see what I can do.")
