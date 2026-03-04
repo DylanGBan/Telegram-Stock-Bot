@@ -21,6 +21,11 @@ async def morning_summary_job(context: ContextTypes.DEFAULT_TYPE):
             price = get_price(ticker)
             articles = get_news(ticker, n=3)
 
+            # Seed cache so news_alert_job doesn't duplicate morning summary articles
+            if articles:
+                top = articles[0]
+                set_last_news(ticker, top.get("link", ""), top.get("title", ""))
+
             if articles and articles[0].get("is_premium"):
                 article = articles[0]
                 title = article.get("title", "No title")

@@ -1,6 +1,8 @@
 import datetime
 import os
 
+import pytz
+
 from dotenv import load_dotenv
 from telegram.ext import Application, MessageHandler, filters
 
@@ -26,11 +28,11 @@ def main():
 
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, route_message))
 
-    hour = int(os.environ.get("MORNING_SUMMARY_HOUR", 8))
-    minute = int(os.environ.get("MORNING_SUMMARY_MINUTE", 0))
+    hour = int(os.environ.get("MORNING_SUMMARY_HOUR", 6))
+    minute = int(os.environ.get("MORNING_SUMMARY_MINUTE", 31))
     app.job_queue.run_daily( # type: ignore
         morning_summary_job,
-        time=datetime.time(hour=hour, minute=minute),
+        time=datetime.time(hour=hour, minute=minute, tzinfo=pytz.timezone("America/Los_Angeles")),
     )
     app.job_queue.run_repeating(news_alert_job, interval=600, first=10)  # type: ignore
 
