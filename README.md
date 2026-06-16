@@ -23,11 +23,15 @@ Built this because I got tired of manually checking news for every ticker I care
 
 - Add and manage a personal portfolio of stock tickers
 - Get current price on demand with `peek`
-- Daily morning summary at 6:31 AM PST with AI-generated news summaries and sentiment per ticker
+- Daily morning summary with per-user time/timezone settings and AI-generated news summaries per ticker
 - Real-time news alerts every 10 minutes when a new article drops for any stock you're tracking
+- Telegram slash commands with a guided inline action menu
+- Per-user summary time, timezone, and alert pause/resume settings
+- Price threshold alerts for tracked or untracked tickers
+- Earnings lookup for a ticker or your whole portfolio
 - Analyst buy/hold/sell recommendation breakdowns
 - Handles premium paywalled articles gracefully, no crashes, just a flag
-- Per-user portfolio stored persistently in SQLite
+- Per-user portfolio, settings, article history, and alerts stored persistently in SQLite
 
 ---
 
@@ -39,7 +43,7 @@ Built this because I got tired of manually checking news for every ticker I care
 | python-telegram-bot | Telegram bot framework and job scheduling |
 | OpenAI (gpt-4o-mini) | News summarization and sentiment |
 | yfinance | Stock prices and news data |
-| SQLite | Persistent portfolio and news cache storage |
+| SQLite | Persistent portfolio, settings, news history, and alert storage |
 
 ---
 
@@ -64,6 +68,9 @@ source venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
+
+# Optional: install test/dev dependencies
+pip install -r requirements-dev.txt
 ```
 
 Create a `.env` file in the root:
@@ -75,6 +82,7 @@ OPENAI_API_KEY=your_openai_key_here
 # Optional: customize the morning summary time (defaults to 6:31 AM PST)
 MORNING_SUMMARY_HOUR=6
 MORNING_SUMMARY_MINUTE=31
+LOG_LEVEL=INFO
 ```
 
 ### Run
@@ -83,7 +91,7 @@ MORNING_SUMMARY_MINUTE=31
 python bot.py
 ```
 
-You should see: `Bot is running. Morning summary scheduled at 6:31. News alerts every 10 min.`
+You should see a log line saying the bot is running, with the default summary time and news alert interval.
 
 ---
 
@@ -91,27 +99,45 @@ You should see: `Bot is running. Morning summary scheduled at 6:31. News alerts 
 
 | Command | Description | Example |
 |---------|-------------|---------|
+| `menu` | Open guided action buttons for commands that need input | |
 | `peek TICKER` | Get the current price of a stock | `peek AAPL` |
 | `add TICKER [...]` | Add one or more stocks to your portfolio | `add AAPL TSLA MSFT` |
 | `delete TICKER [...]` | Remove stocks from your portfolio | `delete TSLA` |
 | `portfolio` | View your current portfolio | |
 | `recentNews TICKER` | Get the latest news headline for a ticker | `recentNews NVDA` |
+| `digest` | Send your portfolio summary now | |
+| `earnings TICKER` | Get upcoming earnings date and estimates | `earnings AAPL` |
+| `calendar` | Get earnings info for your portfolio | |
 | `insight TICKER` | View analyst buy/sell/hold recommendations | `insight AMZN` |
+| `alert TICKER above\|below PRICE` | Create a one-shot price alert | `alert NVDA above 150` |
+| `alerts` | View active price alerts | |
+| `clearalert ID\|all` | Remove one or all active price alerts | `clearalert 3` |
+| `settings` | View timezone, summary time, and alert state | |
+| `settime HH:MM` | Set your daily summary time | `settime 07:00` |
+| `settz TIMEZONE` | Set your timezone | `settz America/New_York` |
+| `pausealerts` | Pause news and price push alerts | |
+| `resumealerts` | Resume news and price push alerts | |
 | `help` | List all available commands | |
+
+The Telegram command menu only shows commands that work as one-tap actions, plus `/menu`. Commands that need extra input, such as `/peek`, `/add`, `/alert`, `/settime`, and `/settz`, still work when typed manually with arguments. They are also available through `/menu`, which opens guided buttons and prompts for the needed follow-up text.
 
 ---
 
 ## Background Jobs
 
-Two jobs run automatically once the bot is up.
+Three jobs run automatically once the bot is up.
 
-**Morning Summary** (daily, 6:31 AM PST by default)
+**Morning Summary Dispatcher** (checks every minute)
 
-Fetches every ticker in the database, grabs the top 3 news articles per stock, and sends each user an AI-summarized digest with sentiment for every ticker in their portfolio. It also seeds the news cache at this point so the alert system knows what's already been seen.
+Checks each user's local timezone and configured summary time. When a user is due, it grabs the top 3 news articles per stock and sends an AI-summarized digest with sentiment for every ticker in their portfolio. It also seeds the news cache and records articles in `news_history` so alerts do not duplicate the digest.
 
 **News Alert Poller** (every 10 minutes)
 
-Checks the latest article for every tracked ticker and compares it against the cache. If a new article shows up, it sends an alert to every user holding that ticker. First time a ticker is seen, it just seeds the cache without alerting. Premium articles are flagged with `[Premium]` and skipped by the summarizer.
+Checks the latest article for every tracked ticker and compares it against the cache/history. If a new article shows up, it sends an alert to every user holding that ticker who has alerts enabled. First time a ticker is seen, it just seeds the cache without alerting. Premium articles are flagged with `[Premium]`.
+
+**Price Alert Poller** (every 5 minutes)
+
+Checks active price alerts and sends a one-shot Telegram alert when a ticker crosses the configured threshold.
 
 ---
 
@@ -121,9 +147,9 @@ Checks the latest article for every tracked ticker and compares it against the c
 stock-bot/
 ├── bot.py           # Entry point, initializes app, registers handlers, starts polling
 ├── handlers.py      # Routes commands and processes user input
-├── scheduler.py     # Background jobs: morning digest and 10-minute news alerts
-├── database.py      # SQLite interface for portfolios and news cache
-├── stock_utils.py   # yfinance wrappers: prices, news, analyst recommendations
+├── scheduler.py     # Background jobs: summaries, news alerts, and price alerts
+├── database.py      # SQLite interface for portfolios, settings, history, alerts
+├── stock_utils.py   # yfinance wrappers: prices, news, earnings, analyst recommendations
 ├── ai_utils.py      # OpenAI integration for summarization
 ├── tests/
 │   ├── test_database.py
@@ -132,6 +158,7 @@ stock-bot/
 │   ├── test_stock_utils.py
 │   └── test_ai_utils.py
 ├── requirements.txt
+├── requirements-dev.txt
 └── .env             # API keys and schedule config (not tracked)
 ```
 
@@ -145,12 +172,14 @@ stock-bot/
 | `OPENAI_API_KEY` | Yes | | OpenAI API key for summarization |
 | `MORNING_SUMMARY_HOUR` | No | `6` | Hour for the daily digest (24h) |
 | `MORNING_SUMMARY_MINUTE` | No | `31` | Minute for the daily digest |
+| `LOG_LEVEL` | No | `INFO` | Python logging level |
 
 ---
 
 ## Tests
 
 ```bash
+pip install -r requirements-dev.txt
 pytest tests/
 ```
 
