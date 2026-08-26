@@ -1,4 +1,6 @@
 python-telegram-bot[job-queue]==20.7
-openai>=1.0.0
-yfinance>=0.2.36
-python-dotenv
+openai==2.24.0
+yfinance==1.2.0
+python-dotenv==1.2.2
+pytz==2026.1.post1
+pandas==3.0.1
