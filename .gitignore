@@ -2,6 +2,7 @@ portfolios.db
 .claude/
 *.md
 !README.md
+!MAINTENANCE.md
 AGENTS.md
 __pycache__/
 venv/
