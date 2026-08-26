@@ -172,6 +172,7 @@ stock-bot/
 ├── database.py      # SQLite interface for portfolios, settings, history, alerts
 ├── stock_utils.py   # yfinance wrappers: prices, news, earnings, analyst recommendations
 ├── ai_utils.py      # OpenAI integration for summarization
+├── broadcast.py     # Internal CLI to message all users (not a Telegram command)
 ├── tests/
 │   ├── test_database.py
 │   ├── test_handlers.py
