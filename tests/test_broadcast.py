@@ -56,3 +56,36 @@ def test_broadcast_requires_token(monkeypatch):
     from broadcast import broadcast
     with pytest.raises(RuntimeError):
         async_run(broadcast("Hello"))
+
+
+@patch("broadcast.Bot")
+def test_notify_owner_sends_only_to_owner_id(mock_bot_cls, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    mock_bot = mock_bot_cls.return_value
+    mock_bot.send_message = AsyncMock()
+
+    import broadcast
+    result = async_run(broadcast.notify_owner("Weekly report"))
+
+    assert result is True
+    mock_bot.send_message.assert_awaited_once_with(chat_id=broadcast.OWNER_USER_ID, text="Weekly report")
+
+
+@patch("broadcast.Bot")
+def test_notify_owner_returns_false_on_failure(mock_bot_cls, monkeypatch):
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "test-token")
+    mock_bot = mock_bot_cls.return_value
+    mock_bot.send_message = AsyncMock(side_effect=TelegramError("blocked"))
+
+    import broadcast
+    result = async_run(broadcast.notify_owner("Weekly report"))
+
+    assert result is False
+
+
+def test_notify_owner_requires_token(monkeypatch):
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+
+    from broadcast import notify_owner
+    with pytest.raises(RuntimeError):
+        async_run(notify_owner("Hello"))
