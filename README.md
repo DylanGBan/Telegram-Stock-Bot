@@ -115,6 +115,7 @@ You should see a log line saying the bot is running, with the default summary ti
 
 | Command | Description | Example |
 |---------|-------------|---------|
+| `start` | Open the guided action menu | |
 | `menu` | Open guided action buttons for commands that need input | |
 | `peek TICKER` | Get the current price of a stock | `peek AAPL` |
 | `add TICKER [...]` | Add one or more stocks to your portfolio | `add AAPL TSLA MSFT` |

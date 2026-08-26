@@ -1,0 +1,10 @@
+portfolios.db
+.claude/
+*.md
+!README.md
+AGENTS.md
+__pycache__/
+venv/
+.env
+.DS_Store
+maintenance_reports/
