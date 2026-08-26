@@ -8,8 +8,17 @@ from unittest.mock import MagicMock, patch
 @patch("stock_utils.yf.Ticker")
 def test_get_price_returns_formatted_string(mock_ticker_cls):
     mock_ticker_cls.return_value.fast_info.last_price = 263.75
+    mock_ticker_cls.return_value.fast_info.previous_close = None
     from stock_utils import get_price
     assert get_price("AAPL") == "AAPL: $263.75"
+
+
+@patch("stock_utils.yf.Ticker")
+def test_get_price_includes_day_change(mock_ticker_cls):
+    mock_ticker_cls.return_value.fast_info.last_price = 263.75
+    mock_ticker_cls.return_value.fast_info.previous_close = 260.00
+    from stock_utils import get_price
+    assert get_price("AAPL") == "AAPL: $263.75 (+3.75, +1.44%)"
 
 
 @patch("stock_utils.yf.Ticker")
@@ -140,3 +149,75 @@ def test_get_earnings_info_handles_exception(mock_ticker_cls):
     from stock_utils import get_earnings_info
     result = get_earnings_info("AAPL")
     assert "Error fetching earnings" in result
+
+
+# --- get_technicals ---
+
+def _history_df(n=60, start=100.0, step=0.5):
+    dates = pd.date_range("2025-01-01", periods=n, freq="D")
+    closes = [start + i * step for i in range(n)]
+    return pd.DataFrame(
+        {"Close": closes, "High": [c + 1 for c in closes], "Low": [c - 1 for c in closes]},
+        index=dates,
+    )
+
+
+@patch("stock_utils.get_numeric_price", return_value=110.0)
+@patch("stock_utils.yf.Ticker")
+def test_get_technicals_formats_uptrend(mock_ticker_cls, mock_price):
+    mock_ticker_cls.return_value.history.return_value = _history_df()
+    from stock_utils import get_technicals
+    result = get_technicals("AAPL")
+    assert "Technicals — AAPL" in result
+    assert "Price: $110.00" in result
+    assert "50-day SMA" in result
+    assert "RSI (14)" in result
+    assert "52-week range" in result
+    assert "Annualized volatility" in result
+    assert "Not investment advice" in result
+
+
+@patch("stock_utils.yf.Ticker")
+def test_get_technicals_insufficient_history(mock_ticker_cls):
+    mock_ticker_cls.return_value.history.return_value = _history_df(n=3)
+    from stock_utils import get_technicals
+    result = get_technicals("AAPL")
+    assert "Not enough price history" in result
+
+
+@patch("stock_utils.yf.Ticker")
+def test_get_technicals_empty_history(mock_ticker_cls):
+    mock_ticker_cls.return_value.history.return_value = pd.DataFrame()
+    from stock_utils import get_technicals
+    result = get_technicals("AAPL")
+    assert "Not enough price history" in result
+
+
+@patch("stock_utils.yf.Ticker")
+def test_get_technicals_handles_exception(mock_ticker_cls):
+    mock_ticker_cls.side_effect = Exception("fail")
+    from stock_utils import get_technicals
+    result = get_technicals("AAPL")
+    assert "Error fetching technicals" in result
+
+
+# --- get_portfolio_summary ---
+
+@patch("stock_utils.get_numeric_price", return_value=200.0)
+def test_get_portfolio_summary_computes_pl(mock_price):
+    from stock_utils import get_portfolio_summary
+    positions = [{"ticker": "AAPL", "shares": 10.0, "avg_cost": 150.0}]
+    summary = get_portfolio_summary(positions)
+    assert summary["total_value"] == 2000.0
+    assert summary["total_cost"] == 1500.0
+    assert summary["total_pl"] == 500.0
+    assert summary["rows"][0]["pl_pct"] == pytest.approx(33.333, rel=1e-3)
+
+
+@patch("stock_utils.get_numeric_price", return_value=None)
+def test_get_portfolio_summary_handles_missing_price(mock_price):
+    from stock_utils import get_portfolio_summary
+    positions = [{"ticker": "FAKE", "shares": 5.0, "avg_cost": 10.0}]
+    summary = get_portfolio_summary(positions)
+    assert summary["rows"][0]["price"] is None
+    assert summary["total_value"] == 0.0

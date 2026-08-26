@@ -140,6 +140,63 @@ def test_record_news_article_dedupes_by_ticker_link_title():
     assert history[0]["title"] == "Headline"
 
 
+# --- positions (buy/sell) ---
+
+def test_record_buy_creates_position_and_adds_to_portfolio():
+    position = database.record_buy(1, "nvda", 5.0, 100.0)
+    assert position == {"shares": 5.0, "avg_cost": 100.0}
+    assert database.get_portfolio(1) == ["NVDA"]
+
+
+def test_record_buy_averages_cost_across_purchases():
+    database.record_buy(1, "NVDA", 5.0, 100.0)
+    position = database.record_buy(1, "NVDA", 5.0, 200.0)
+    assert position["shares"] == 10.0
+    assert position["avg_cost"] == 150.0
+
+
+def test_get_positions_excludes_watchlist_only_tickers():
+    database.add_ticker(1, "AAPL")
+    database.record_buy(1, "NVDA", 5.0, 100.0)
+    positions = database.get_positions(1)
+    assert [p["ticker"] for p in positions] == ["NVDA"]
+
+
+def test_get_portfolio_with_positions_includes_everything():
+    database.add_ticker(1, "AAPL")
+    database.record_buy(1, "NVDA", 5.0, 100.0)
+    holdings = database.get_portfolio_with_positions(1)
+    by_ticker = {h["ticker"]: h for h in holdings}
+    assert by_ticker["AAPL"]["shares"] is None
+    assert by_ticker["NVDA"]["shares"] == 5.0
+
+
+def test_record_sell_reduces_shares():
+    database.record_buy(1, "NVDA", 10.0, 100.0)
+    result = database.record_sell(1, "NVDA", 4.0)
+    assert result["remaining_shares"] == 6.0
+    assert result["avg_cost"] == 100.0
+    assert database.get_positions(1)[0]["shares"] == 6.0
+
+
+def test_record_sell_full_position_clears_shares():
+    database.record_buy(1, "NVDA", 10.0, 100.0)
+    result = database.record_sell(1, "NVDA", 10.0)
+    assert result["remaining_shares"] == 0.0
+    assert database.get_positions(1) == []
+    # Ticker stays on the watchlist after the position is closed.
+    assert database.get_portfolio(1) == ["NVDA"]
+
+
+def test_record_sell_returns_none_when_shares_insufficient():
+    database.record_buy(1, "NVDA", 5.0, 100.0)
+    assert database.record_sell(1, "NVDA", 10.0) is None
+
+
+def test_record_sell_returns_none_for_untracked_ticker():
+    assert database.record_sell(1, "NVDA", 1.0) is None
+
+
 # --- price_alerts ---
 
 def test_price_alert_lifecycle():

@@ -9,6 +9,7 @@ from database import (
     get_active_price_alerts,
     get_all_users,
     get_portfolio,
+    get_positions,
     get_all_tickers,
     get_user_settings,
     get_users_for_ticker,
@@ -18,7 +19,7 @@ from database import (
     record_news_article,
     set_last_news,
 )
-from stock_utils import get_numeric_price, get_price, get_news
+from stock_utils import get_numeric_price, get_portfolio_summary, get_price, get_news
 from ai_utils import summarize_news
 
 logger = logging.getLogger(__name__)
@@ -57,7 +58,18 @@ async def send_morning_summary_to_user(context: ContextTypes.DEFAULT_TYPE, user_
 
         sections.append(f"--- {ticker} ---\n{price}\n\n{news_section}")
 
-    message = "Good morning! Here's your daily stock summary:\n\n" + "\n\n".join(sections)
+    header = ""
+    positions = get_positions(user_id)
+    if positions:
+        summary = get_portfolio_summary(positions)
+        if summary["total_cost"] > 0:
+            sign = "+" if summary["total_pl"] >= 0 else ""
+            header = (
+                f"Portfolio value: ${summary['total_value']:,.2f}  |  "
+                f"P/L: {sign}${summary['total_pl']:,.2f} ({sign}{summary['total_pl_pct']:.2f}%)\n\n"
+            )
+
+    message = "Good morning! Here's your daily stock summary:\n\n" + header + "\n\n".join(sections)
 
     try:
         await context.bot.send_message(chat_id=user_id, text=message)

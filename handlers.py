@@ -10,14 +10,24 @@ from database import (
     deactivate_all_price_alerts,
     deactivate_price_alert,
     get_portfolio,
+    get_portfolio_with_positions,
     get_price_alerts_for_user,
     get_user_settings,
+    record_buy,
+    record_sell,
     remove_ticker,
     set_summary_time,
     set_user_alerts_enabled,
     set_user_timezone,
 )
-from stock_utils import get_analyst_recs, get_earnings_info, get_news, get_price
+from stock_utils import (
+    get_analyst_recs,
+    get_earnings_info,
+    get_news,
+    get_portfolio_summary,
+    get_price,
+    get_technicals,
+)
 
 HELP_TEXT = (
     "Here's what I can do:\n\n"
@@ -28,11 +38,17 @@ HELP_TEXT = (
     "(e.g. add AAPL TSLA MSFT)\n\n"
     "delete TICKER [TICKER ...] — Remove stock(s) from your portfolio\n"
     "(e.g. delete AAPL)\n\n"
+    "bought TICKER SHARES PRICE — Record shares you bought (tracking only)\n"
+    "(e.g. bought NVDA 5 150)\n\n"
+    "sold TICKER SHARES [PRICE] — Record shares you sold\n"
+    "(e.g. sold NVDA 5 150)\n\n"
     "recentNews TICKER — Latest news headline for a stock\n"
     "(e.g. recentNews TSLA)\n\n"
-    "portfolio — Show all stocks in your morning summary\n\n"
+    "portfolio — Show your stocks, with live P/L for any you've recorded shares for\n\n"
     "insight TICKER — Analyst buy/sell/hold recommendations\n"
     "(e.g. insight GOOGL)\n\n"
+    "technicals TICKER — Trend, RSI, and volatility snapshot\n"
+    "(e.g. technicals AAPL)\n\n"
     "earnings TICKER — Upcoming earnings date and estimates\n"
     "(e.g. earnings AAPL)\n\n"
     "calendar — Upcoming earnings for your portfolio\n\n"
@@ -64,6 +80,14 @@ GUIDED_ACTIONS = {
         "prompt": "Which ticker symbols should I remove from your portfolio?",
         "placeholder": "AAPL",
     },
+    "bought": {
+        "prompt": "Which ticker did you buy, how many shares, and at what price? Format: TICKER SHARES PRICE",
+        "placeholder": "NVDA 5 150",
+    },
+    "sold": {
+        "prompt": "Which ticker did you sell and how many shares? Price is optional. Format: TICKER SHARES [PRICE]",
+        "placeholder": "NVDA 5 150",
+    },
     "recentnews": {
         "prompt": "Which ticker do you want news for?",
         "placeholder": "TSLA",
@@ -71,6 +95,10 @@ GUIDED_ACTIONS = {
     "insight": {
         "prompt": "Which ticker do you want analyst recommendations for?",
         "placeholder": "GOOGL",
+    },
+    "technicals": {
+        "prompt": "Which ticker do you want a trend/RSI/volatility snapshot for?",
+        "placeholder": "AAPL",
     },
     "earnings": {
         "prompt": "Which ticker do you want earnings info for?",
@@ -97,7 +125,9 @@ GUIDED_ACTIONS = {
 MENU_ACTIONS = [
     [("Quote", "peek"), ("News", "recentnews")],
     [("Add", "add"), ("Delete", "delete")],
-    [("Insight", "insight"), ("Earnings", "earnings")],
+    [("Bought", "bought"), ("Sold", "sold")],
+    [("Insight", "insight"), ("Technicals", "technicals")],
+    [("Earnings", "earnings")],
     [("Set Alert", "alert"), ("Clear Alert", "clearalert")],
     [("Portfolio", "portfolio"), ("Alerts", "alerts")],
     [("Digest", "digest"), ("Calendar", "calendar")],
@@ -209,13 +239,107 @@ async def handle_recent_news(message: Message, args: list[str]):
 
 
 async def handle_portfolio(message: Message, user_id: int):
-    tickers = get_portfolio(user_id)
-    if not tickers:
+    holdings = get_portfolio_with_positions(user_id)
+    if not holdings:
         await message.reply_text("Your portfolio is empty. Use add TICKER to add stocks.")
-    else:
-        await message.reply_text(
-            "Your morning summary portfolio:\n" + "\n".join(f"• {t}" for t in tickers)
+        return
+
+    positions = [h for h in holdings if h.get("shares")]
+    summary = get_portfolio_summary(positions) if positions else None
+    rows_by_ticker = {row["ticker"]: row for row in summary["rows"]} if summary else {}
+
+    lines = ["Your portfolio:"]
+    for holding in holdings:
+        ticker = holding["ticker"]
+        row = rows_by_ticker.get(ticker)
+        if row is None:
+            lines.append(f"• {ticker}")
+        elif row["price"] is None:
+            lines.append(f"• {ticker} — {row['shares']:g} sh @ ${row['avg_cost']:,.2f} avg (price unavailable)")
+        else:
+            sign = "+" if row["pl"] >= 0 else ""
+            lines.append(
+                f"• {ticker} — {row['shares']:g} sh @ ${row['avg_cost']:,.2f} avg "
+                f"→ ${row['price']:,.2f} ({sign}{row['pl_pct']:.2f}%, {sign}${row['pl']:,.2f})"
+            )
+
+    if summary and summary["total_cost"] > 0:
+        sign = "+" if summary["total_pl"] >= 0 else ""
+        lines.append("")
+        lines.append(
+            f"Total value: ${summary['total_value']:,.2f}  |  "
+            f"P/L: {sign}${summary['total_pl']:,.2f} ({sign}{summary['total_pl_pct']:.2f}%)"
         )
+
+    await message.reply_text("\n".join(lines))
+
+
+async def handle_bought(message: Message, user_id: int, args: list[str]):
+    if len(args) != 3:
+        await message.reply_text("Usage: bought TICKER SHARES PRICE  (e.g. bought NVDA 5 150)")
+        return
+    ticker = args[0].upper()
+    try:
+        shares = float(args[1])
+        price = float(args[2].replace("$", "").replace(",", ""))
+    except ValueError:
+        await message.reply_text("Shares and price must be numbers, like bought NVDA 5 150.")
+        return
+    if shares <= 0 or price <= 0:
+        await message.reply_text("Shares and price must be greater than 0.")
+        return
+
+    add_ticker(user_id, ticker)
+    position = record_buy(user_id, ticker, shares, price)
+    await message.reply_text(
+        f"Recorded: {shares:g} {ticker} @ ${price:,.2f} (tracking only, not a trade).\n"
+        f"Position: {position['shares']:g} sh @ ${position['avg_cost']:,.2f} avg cost."
+    )
+
+
+async def handle_sold(message: Message, user_id: int, args: list[str]):
+    if len(args) not in (2, 3):
+        await message.reply_text("Usage: sold TICKER SHARES [PRICE]  (e.g. sold NVDA 5 150)")
+        return
+    ticker = args[0].upper()
+    try:
+        shares = float(args[1])
+    except ValueError:
+        await message.reply_text("Shares must be a number, like sold NVDA 5.")
+        return
+    if shares <= 0:
+        await message.reply_text("Shares must be greater than 0.")
+        return
+
+    price = None
+    if len(args) == 3:
+        try:
+            price = float(args[2].replace("$", "").replace(",", ""))
+        except ValueError:
+            await message.reply_text("Price must be a number, like sold NVDA 5 150.")
+            return
+        if price <= 0:
+            await message.reply_text("Price must be greater than 0.")
+            return
+
+    result = record_sell(user_id, ticker, shares)
+    if result is None:
+        await message.reply_text(f"You don't have {shares:g} tracked shares of {ticker} to sell.")
+        return
+
+    lines = [f"Recorded: sold {shares:g} {ticker} (tracking only, not a trade)."]
+    if price is not None:
+        realized = shares * (price - (result["avg_cost"] or 0))
+        sign = "+" if realized >= 0 else ""
+        lines.append(
+            f"Realized P/L: {sign}${realized:,.2f} "
+            f"(avg cost ${result['avg_cost']:,.2f}/sh, sold @ ${price:,.2f}/sh)"
+        )
+    if result["remaining_shares"] > 0:
+        lines.append(f"Remaining position: {result['remaining_shares']:g} sh @ ${result['avg_cost']:,.2f} avg.")
+    else:
+        lines.append("Position closed.")
+    await message.reply_text("\n".join(lines))
 
 
 async def handle_insight(message: Message, args: list[str]):
@@ -224,6 +348,13 @@ async def handle_insight(message: Message, args: list[str]):
         return
     result = get_analyst_recs(args[0])
     await message.reply_text(result)
+
+
+async def handle_technicals(message: Message, args: list[str]):
+    if not args:
+        await message.reply_text("Usage: technicals TICKER  (e.g. technicals AAPL)")
+        return
+    await message.reply_text(get_technicals(args[0]))
 
 
 async def handle_earnings(message: Message, args: list[str]):
@@ -391,6 +522,14 @@ async def dispatch_action(
         if user_id is None:
             return
         await handle_delete(message, user_id, args)
+    elif command == "bought":
+        if user_id is None:
+            return
+        await handle_bought(message, user_id, args)
+    elif command == "sold":
+        if user_id is None:
+            return
+        await handle_sold(message, user_id, args)
     elif command == "recentnews":
         await handle_recent_news(message, args)
     elif command == "portfolio":
@@ -399,6 +538,8 @@ async def dispatch_action(
         await handle_portfolio(message, user_id)
     elif command == "insight":
         await handle_insight(message, args)
+    elif command == "technicals":
+        await handle_technicals(message, args)
     elif command == "earnings":
         await handle_earnings(message, args)
     elif command == "calendar":

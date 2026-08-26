@@ -15,10 +15,21 @@ def get_numeric_price(ticker: str) -> float | None:
 def get_price(ticker: str) -> str:
     try:
         t = yf.Ticker(ticker)
-        price = t.fast_info.last_price
+        info = t.fast_info
+        price = info.last_price
         if price is None:
             return f"Could not find a price for {ticker.upper()}. Is the ticker correct?"
-        return f"{ticker.upper()}: ${price:,.2f}"
+        base = f"{ticker.upper()}: ${price:,.2f}"
+        try:
+            prev_close = getattr(info, "previous_close", None)
+            if prev_close:
+                change = price - prev_close
+                change_pct = (change / prev_close) * 100
+                sign = "+" if change >= 0 else ""
+                base += f" ({sign}{change:,.2f}, {sign}{change_pct:.2f}%)"
+        except Exception:
+            pass
+        return base
     except Exception as e:
         return f"Error fetching price for {ticker.upper()}: {e}"
 
@@ -42,6 +53,120 @@ def get_news(ticker: str, n: int = 3) -> list[dict]:
         return articles
     except Exception:
         return []
+
+
+def get_portfolio_summary(positions: list[dict]) -> dict:
+    """Computes live valuation and P/L for a list of {ticker, shares, avg_cost} positions."""
+    rows = []
+    total_value = 0.0
+    total_cost = 0.0
+    for pos in positions:
+        ticker = pos["ticker"]
+        shares = pos["shares"]
+        avg_cost = pos["avg_cost"]
+        price = get_numeric_price(ticker)
+        if price is None:
+            rows.append({
+                "ticker": ticker, "shares": shares, "avg_cost": avg_cost,
+                "price": None, "value": None, "cost": shares * avg_cost, "pl": None, "pl_pct": None,
+            })
+            continue
+        value = shares * price
+        cost = shares * avg_cost
+        pl = value - cost
+        pl_pct = (pl / cost * 100) if cost else 0.0
+        rows.append({
+            "ticker": ticker, "shares": shares, "avg_cost": avg_cost,
+            "price": price, "value": value, "cost": cost, "pl": pl, "pl_pct": pl_pct,
+        })
+        total_value += value
+        total_cost += cost
+    total_pl = total_value - total_cost
+    total_pl_pct = (total_pl / total_cost * 100) if total_cost else 0.0
+    return {
+        "rows": rows,
+        "total_value": total_value,
+        "total_cost": total_cost,
+        "total_pl": total_pl,
+        "total_pl_pct": total_pl_pct,
+    }
+
+
+def _rsi(closes, period: int = 14) -> float | None:
+    """Wilder's RSI, matching the standard formula used by most quote sites."""
+    if len(closes) < period + 1:
+        return None
+    delta = closes.diff().dropna()
+    gains = delta.clip(lower=0)
+    losses = -delta.clip(upper=0)
+    avg_gain = gains.ewm(alpha=1 / period, adjust=False).mean().iloc[-1]
+    avg_loss = losses.ewm(alpha=1 / period, adjust=False).mean().iloc[-1]
+    if avg_loss == 0:
+        return 100.0
+    rs = avg_gain / avg_loss
+    return float(100 - (100 / (1 + rs)))
+
+
+def get_technicals(ticker: str) -> str:
+    """Trend/momentum/volatility snapshot. Informational context, not a buy/sell signal."""
+    ticker_u = ticker.upper()
+    try:
+        t = yf.Ticker(ticker_u)
+        hist = t.history(period="1y")
+        if hist is None or hist.empty:
+            return f"Not enough price history for {ticker_u}."
+
+        closes = hist["Close"].dropna()
+        if len(closes) < 15:
+            return f"Not enough price history for {ticker_u}."
+
+        # Use the same live quote as `peek` so the two commands never disagree;
+        # history() closes can be adjusted and lag the live price.
+        last_price = get_numeric_price(ticker_u)
+        if last_price is None:
+            last_price = float(closes.iloc[-1])
+
+        sma50 = float(closes.tail(50).mean()) if len(closes) >= 50 else None
+        sma200 = float(closes.tail(200).mean()) if len(closes) >= 200 else None
+        week52_high = float(hist["High"].max())
+        week52_low = float(hist["Low"].min())
+        rsi = _rsi(closes, period=14)
+        daily_returns = closes.pct_change().dropna()
+        volatility = float(daily_returns.std() * (252 ** 0.5) * 100) if len(daily_returns) > 1 else None
+
+        lines = [f"Technicals — {ticker_u}", f"Price: ${last_price:,.2f}"]
+
+        if sma50 is not None:
+            lines.append(f"50-day SMA: ${sma50:,.2f} ({'above' if last_price >= sma50 else 'below'})")
+        if sma200 is not None:
+            lines.append(f"200-day SMA: ${sma200:,.2f} ({'above' if last_price >= sma200 else 'below'})")
+        if sma50 is not None and sma200 is not None:
+            if last_price > sma50 > sma200:
+                trend = "Uptrend (price > 50-day > 200-day)"
+            elif last_price < sma50 < sma200:
+                trend = "Downtrend (price < 50-day < 200-day)"
+            else:
+                trend = "Mixed / no clear trend"
+            lines.append(f"Trend: {trend}")
+
+        if rsi is not None:
+            if rsi >= 70:
+                rsi_note = "overbought"
+            elif rsi <= 30:
+                rsi_note = "oversold"
+            else:
+                rsi_note = "neutral"
+            lines.append(f"RSI (14): {rsi:.1f} ({rsi_note})")
+
+        lines.append(f"52-week range: ${week52_low:,.2f} - ${week52_high:,.2f}")
+
+        if volatility is not None:
+            lines.append(f"Annualized volatility: {volatility:.1f}%")
+
+        lines.append("Not investment advice — for informational context only.")
+        return "\n".join(lines)
+    except Exception as e:
+        return f"Error fetching technicals for {ticker_u}: {e}"
 
 
 def get_analyst_recs(ticker: str) -> str:

@@ -147,7 +147,7 @@ def test_handle_recent_news_with_articles(mock_news):
 
 # --- handle_portfolio ---
 
-@patch("handlers.get_portfolio", return_value=[])
+@patch("handlers.get_portfolio_with_positions", return_value=[])
 def test_handle_portfolio_empty(mock_portfolio):
     from handlers import handle_portfolio
     msg = make_message()
@@ -156,7 +156,10 @@ def test_handle_portfolio_empty(mock_portfolio):
     assert "empty" in call_text
 
 
-@patch("handlers.get_portfolio", return_value=["AAPL", "TSLA"])
+@patch("handlers.get_portfolio_with_positions", return_value=[
+    {"ticker": "AAPL", "shares": None, "avg_cost": None},
+    {"ticker": "TSLA", "shares": None, "avg_cost": None},
+])
 def test_handle_portfolio_with_stocks(mock_portfolio):
     from handlers import handle_portfolio
     msg = make_message()
@@ -164,6 +167,97 @@ def test_handle_portfolio_with_stocks(mock_portfolio):
     call_text = msg.reply_text.call_args[0][0]
     assert "AAPL" in call_text
     assert "TSLA" in call_text
+
+
+@patch("handlers.get_portfolio_summary", return_value={
+    "rows": [{
+        "ticker": "AAPL", "shares": 10.0, "avg_cost": 150.0,
+        "price": 200.0, "value": 2000.0, "cost": 1500.0, "pl": 500.0, "pl_pct": 33.33,
+    }],
+    "total_value": 2000.0,
+    "total_cost": 1500.0,
+    "total_pl": 500.0,
+    "total_pl_pct": 33.33,
+})
+@patch("handlers.get_portfolio_with_positions", return_value=[
+    {"ticker": "AAPL", "shares": 10.0, "avg_cost": 150.0},
+])
+def test_handle_portfolio_shows_position_pl(mock_portfolio, mock_summary):
+    from handlers import handle_portfolio
+    msg = make_message()
+    async_run(handle_portfolio(msg, 1))
+    call_text = msg.reply_text.call_args[0][0]
+    assert "10 sh @ $150.00 avg" in call_text
+    assert "+33.33%" in call_text
+    assert "Total value: $2,000.00" in call_text
+
+
+# --- handle_bought / handle_sold ---
+
+@patch("handlers.record_buy", return_value={"shares": 5.0, "avg_cost": 150.0})
+@patch("handlers.add_ticker", return_value=True)
+def test_handle_bought_records_position(mock_add, mock_buy):
+    from handlers import handle_bought
+    msg = make_message()
+    async_run(handle_bought(msg, 1, ["NVDA", "5", "150"]))
+    mock_buy.assert_called_once_with(1, "NVDA", 5.0, 150.0)
+    call_text = msg.reply_text.call_args[0][0]
+    assert "Recorded: 5 NVDA @ $150.00" in call_text
+    assert "not a trade" in call_text
+
+
+def test_handle_bought_invalid_numbers():
+    from handlers import handle_bought
+    msg = make_message()
+    async_run(handle_bought(msg, 1, ["NVDA", "x", "150"]))
+    call_text = msg.reply_text.call_args[0][0]
+    assert "must be numbers" in call_text
+
+
+def test_handle_bought_wrong_arg_count():
+    from handlers import handle_bought
+    msg = make_message()
+    async_run(handle_bought(msg, 1, ["NVDA", "5"]))
+    call_text = msg.reply_text.call_args[0][0]
+    assert "Usage:" in call_text
+
+
+@patch("handlers.record_sell", return_value={"shares_sold": 5.0, "avg_cost": 150.0, "remaining_shares": 0.0})
+def test_handle_sold_reports_realized_pl(mock_sell):
+    from handlers import handle_sold
+    msg = make_message()
+    async_run(handle_sold(msg, 1, ["NVDA", "5", "180"]))
+    mock_sell.assert_called_once_with(1, "NVDA", 5.0)
+    call_text = msg.reply_text.call_args[0][0]
+    assert "Realized P/L: +$150.00" in call_text
+    assert "Position closed." in call_text
+
+
+@patch("handlers.record_sell", return_value=None)
+def test_handle_sold_insufficient_shares(mock_sell):
+    from handlers import handle_sold
+    msg = make_message()
+    async_run(handle_sold(msg, 1, ["NVDA", "5"]))
+    call_text = msg.reply_text.call_args[0][0]
+    assert "don't have" in call_text
+
+
+# --- handle_technicals ---
+
+@patch("handlers.get_technicals", return_value="Technicals — AAPL\nPrice: $200.00")
+def test_handle_technicals_with_ticker(mock_technicals):
+    from handlers import handle_technicals
+    msg = make_message()
+    async_run(handle_technicals(msg, ["AAPL"]))
+    msg.reply_text.assert_awaited_once_with("Technicals — AAPL\nPrice: $200.00")
+
+
+def test_handle_technicals_no_args():
+    from handlers import handle_technicals
+    msg = make_message()
+    async_run(handle_technicals(msg, []))
+    call_text = msg.reply_text.call_args[0][0]
+    assert "Usage:" in call_text
 
 
 # --- handle_insight ---
@@ -304,7 +398,9 @@ def test_route_menu_callback_prompts_for_guided_action():
     assert "TICKER above|below PRICE" in call_text
 
 
-@patch("handlers.get_portfolio", return_value=["AAPL"])
+@patch("handlers.get_portfolio_with_positions", return_value=[
+    {"ticker": "AAPL", "shares": None, "avg_cost": None},
+])
 def test_route_menu_callback_runs_direct_action(mock_portfolio):
     from handlers import route_menu_callback
     update = make_callback_update(data="menu:portfolio")

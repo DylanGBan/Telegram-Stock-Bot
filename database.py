@@ -12,6 +12,12 @@ def get_connection():
     return sqlite3.connect(DB_PATH)
 
 
+def _add_column_if_missing(conn, table: str, column: str, coltype: str) -> None:
+    existing = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+    if column not in existing:
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {coltype}")
+
+
 def init_db():
     with get_connection() as conn:
         conn.execute("""
@@ -28,6 +34,10 @@ def init_db():
                 UNIQUE(user_id, ticker)
             )
         """)
+        # shares/avg_cost are NULL for a plain watchlist ticker; set once the
+        # user records a buy via record_buy(). Average-cost only, no lot ledger.
+        _add_column_if_missing(conn, "portfolios", "shares", "REAL")
+        _add_column_if_missing(conn, "portfolios", "avg_cost", "REAL")
 
         # One-time migration from legacy users.tickers → portfolios
         count = conn.execute("SELECT COUNT(*) FROM portfolios").fetchone()[0]
@@ -121,6 +131,81 @@ def get_portfolio(user_id: int) -> list[str]:
             (user_id,),
         ).fetchall()
     return [row[0] for row in rows]
+
+
+def get_portfolio_with_positions(user_id: int) -> list[dict]:
+    """Every tracked ticker with its position, if any. shares/avg_cost are None for a plain watchlist ticker."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT ticker, shares, avg_cost FROM portfolios WHERE user_id = ? ORDER BY ticker",
+            (user_id,),
+        ).fetchall()
+    return [{"ticker": row[0], "shares": row[1], "avg_cost": row[2]} for row in rows]
+
+
+def get_positions(user_id: int) -> list[dict]:
+    """Only tickers with a tracked position (shares > 0)."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            """
+            SELECT ticker, shares, avg_cost FROM portfolios
+            WHERE user_id = ? AND shares IS NOT NULL AND shares > 0
+            ORDER BY ticker
+            """,
+            (user_id,),
+        ).fetchall()
+    return [{"ticker": row[0], "shares": row[1], "avg_cost": row[2]} for row in rows]
+
+
+def record_buy(user_id: int, ticker: str, shares: float, price: float) -> dict:
+    """Adds shares to a position using weighted-average cost. Adds the ticker to the portfolio if new."""
+    ticker = ticker.upper()
+    with get_connection() as conn:
+        conn.execute(
+            "INSERT OR IGNORE INTO portfolios (user_id, ticker) VALUES (?, ?)",
+            (user_id, ticker),
+        )
+        row = conn.execute(
+            "SELECT shares, avg_cost FROM portfolios WHERE user_id = ? AND ticker = ?",
+            (user_id, ticker),
+        ).fetchone()
+        existing_shares = row[0] or 0.0
+        existing_cost = row[1] or 0.0
+        new_shares = existing_shares + shares
+        new_avg_cost = ((existing_shares * existing_cost) + (shares * price)) / new_shares
+        conn.execute(
+            "UPDATE portfolios SET shares = ?, avg_cost = ? WHERE user_id = ? AND ticker = ?",
+            (new_shares, new_avg_cost, user_id, ticker),
+        )
+        conn.commit()
+    return {"shares": new_shares, "avg_cost": new_avg_cost}
+
+
+def record_sell(user_id: int, ticker: str, shares: float) -> dict | None:
+    """Reduces a tracked position by `shares`. Returns None if not enough shares are held."""
+    ticker = ticker.upper()
+    with get_connection() as conn:
+        row = conn.execute(
+            "SELECT shares, avg_cost FROM portfolios WHERE user_id = ? AND ticker = ?",
+            (user_id, ticker),
+        ).fetchone()
+        held = (row[0] or 0.0) if row else 0.0
+        avg_cost = row[1] if row else None
+        if held - shares < -1e-9:
+            return None
+        remaining = max(0.0, held - shares)
+        if remaining <= 0:
+            conn.execute(
+                "UPDATE portfolios SET shares = NULL, avg_cost = NULL WHERE user_id = ? AND ticker = ?",
+                (user_id, ticker),
+            )
+        else:
+            conn.execute(
+                "UPDATE portfolios SET shares = ? WHERE user_id = ? AND ticker = ?",
+                (remaining, user_id, ticker),
+            )
+        conn.commit()
+    return {"shares_sold": shares, "avg_cost": avg_cost, "remaining_shares": remaining}
 
 
 def get_all_users() -> list[int]:

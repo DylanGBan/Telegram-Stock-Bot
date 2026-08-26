@@ -19,19 +19,35 @@ Built this because I got tired of manually checking news for every ticker I care
 
 ---
 
+## What's New
+
+**Position tracking, portfolio P/L, and technicals** — this bot went from a watchlist + news feed to an actual portfolio tool:
+
+- `bought`/`sold` record real share counts and prices per ticker (weighted-average cost, tracking only — the bot never places trades)
+- `portfolio` now shows live shares, average cost, current price, and $/% P/L per position, plus a total value/P&L line
+- Your morning `digest` opens with that same total portfolio value/P&L line when you have tracked positions
+- `peek` now shows $/% change from the previous close, not just the raw price
+- New `technicals TICKER` command: 50/200-day trend, RSI-14 (overbought/oversold), 52-week range, and annualized volatility
+
+Everything above is informational context, not investment advice — see the note under [Commands](#commands).
+
+---
+
 ## Features
 
 - Add and manage a personal portfolio of stock tickers
-- Get current price on demand with `peek`
-- Daily morning summary with per-user time/timezone settings and AI-generated news summaries per ticker
+- Get current price on demand with `peek`, including $/% change from the previous close
+- Record real positions with `bought`/`sold` and see live shares, average cost, and unrealized $/% P/L per ticker and across your whole portfolio via `portfolio`
+- Daily morning summary with per-user time/timezone settings, a portfolio value/P&L header for tracked positions, and AI-generated news summaries per ticker
 - Real-time news alerts every 10 minutes when a new article drops for any stock you're tracking
+- Technical snapshot per ticker — 50/200-day trend, RSI-14, 52-week range, and annualized volatility
 - Telegram slash commands with a guided inline action menu
 - Per-user summary time, timezone, and alert pause/resume settings
 - Price threshold alerts for tracked or untracked tickers
 - Earnings lookup for a ticker or your whole portfolio
 - Analyst buy/hold/sell recommendation breakdowns
 - Handles premium paywalled articles gracefully, no crashes, just a flag
-- Per-user portfolio, settings, article history, and alerts stored persistently in SQLite
+- Per-user portfolio, positions, settings, article history, and alerts stored persistently in SQLite
 
 ---
 
@@ -103,12 +119,15 @@ You should see a log line saying the bot is running, with the default summary ti
 | `peek TICKER` | Get the current price of a stock | `peek AAPL` |
 | `add TICKER [...]` | Add one or more stocks to your portfolio | `add AAPL TSLA MSFT` |
 | `delete TICKER [...]` | Remove stocks from your portfolio | `delete TSLA` |
-| `portfolio` | View your current portfolio | |
+| `bought TICKER SHARES PRICE` | Record shares you bought (tracking only, not a trade) | `bought NVDA 5 150` |
+| `sold TICKER SHARES [PRICE]` | Record shares you sold; shows realized P/L if you include a price | `sold NVDA 5 180` |
+| `portfolio` | View your portfolio, with live P/L for anything you've recorded shares for | |
 | `recentNews TICKER` | Get the latest news headline for a ticker | `recentNews NVDA` |
 | `digest` | Send your portfolio summary now | |
 | `earnings TICKER` | Get upcoming earnings date and estimates | `earnings AAPL` |
 | `calendar` | Get earnings info for your portfolio | |
 | `insight TICKER` | View analyst buy/sell/hold recommendations | `insight AMZN` |
+| `technicals TICKER` | Trend (50/200-day), RSI-14, 52-week range, and volatility | `technicals AAPL` |
 | `alert TICKER above\|below PRICE` | Create a one-shot price alert | `alert NVDA above 150` |
 | `alerts` | View active price alerts | |
 | `clearalert ID\|all` | Remove one or all active price alerts | `clearalert 3` |
@@ -121,6 +140,8 @@ You should see a log line saying the bot is running, with the default summary ti
 
 The Telegram command menu only shows commands that work as one-tap actions, plus `/menu`. Commands that need extra input, such as `/peek`, `/add`, `/alert`, `/settime`, and `/settz`, still work when typed manually with arguments. They are also available through `/menu`, which opens guided buttons and prompts for the needed follow-up text.
 
+`bought`/`sold` and `portfolio` track a single weighted-average cost per ticker, not individual tax lots — good for a running P/L estimate, not for tax reporting. This bot is informational only: `technicals` and the P/L figures are context, not buy/sell advice.
+
 ---
 
 ## Background Jobs
@@ -129,7 +150,7 @@ Three jobs run automatically once the bot is up.
 
 **Morning Summary Dispatcher** (checks every minute)
 
-Checks each user's local timezone and configured summary time. When a user is due, it grabs the top 3 news articles per stock and sends an AI-summarized digest with sentiment for every ticker in their portfolio. It also seeds the news cache and records articles in `news_history` so alerts do not duplicate the digest.
+Checks each user's local timezone and configured summary time. When a user is due, it grabs the top 3 news articles per stock and sends an AI-summarized digest with sentiment for every ticker in their portfolio. If the user has any tracked positions (via `bought`), the digest opens with a total portfolio value and P&L line. It also seeds the news cache and records articles in `news_history` so alerts do not duplicate the digest.
 
 **News Alert Poller** (every 10 minutes)
 
